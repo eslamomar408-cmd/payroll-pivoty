@@ -1,23 +1,28 @@
-# Cost Center Pivoty V4
+# Cost Center Pivoty V5
 
-V4 adds inferred reason analysis for Cost Center creation/disappearance.
+V5 adds a professional Excel export under the Payroll Analytics title.
 
-## Main logic
-For the latest selected month versus the previous selected month:
-- NEW Cost Centers
-- MISSING Cost Centers
-- CONTINUING Cost Centers
-- Previous HC / Current HC / HC Change
-- Employee transfers between Cost Centers
-- Inferred reason for NEW Cost Centers:
-  - employees transferred in from other Cost Centers
-  - employees newly appearing in current month
-- Inferred reason for MISSING Cost Centers:
-  - employees transferred out to other Cost Centers
-  - employees no longer appearing in current month
+## Excel export sheets
+- Dashboard
+- Cost Center Changes
+- Movement
+- Pivot Analysis
+- Employee Details
+- Raw Data
 
-Important: inferred reasons are analytical explanations based on employee movement, not official management commentary.
+The Dashboard includes:
+- PAYROLL ANALYTICS title
+- Cost Center & Headcount Dashboard subtitle
+- Headcount
+- MoM Headcount Change
+- Joiners
+- Leavers
+- Cost Center Movers
+- New Cost Centers
+- Missing Cost Centers
+- Monthly Headcount chart
+- Top Cost Centers
 
-## Deployment
-Replace the existing `app.py` in your GitHub repository with this V4 file and commit.
-The existing Streamlit app should redeploy automatically.
+## Deploy
+Replace `app.py` in the existing GitHub repository with this version and commit.
+No new Streamlit app is required.
