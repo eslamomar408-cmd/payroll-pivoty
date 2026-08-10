@@ -109,9 +109,16 @@ def build_excel_export(status_df, new_df, missing_df, transfer_df, previous_mont
                 ws.auto_filter.ref = ws.dimensions
 
             # Practical column widths
-            for col_cells in ws.columns:
-                letter = col_cells[0].column_letter
-                values = [str(c.value) if c.value is not None else "" for c in col_cells]
+            # Use column indexes directly because merged title cells can create
+            # MergedCell objects that do not have a column_letter attribute.
+            from openpyxl.utils import get_column_letter
+
+            for col_idx in range(1, max_col + 1):
+                letter = get_column_letter(col_idx)
+                values = []
+                for row_idx in range(1, ws.max_row + 1):
+                    value = ws.cell(row=row_idx, column=col_idx).value
+                    values.append(str(value) if value is not None else "")
                 width = min(max(max((len(v) for v in values), default=0) + 2, 12), 55)
                 ws.column_dimensions[letter].width = width
 

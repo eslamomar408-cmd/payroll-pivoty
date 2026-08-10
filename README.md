@@ -1,24 +1,17 @@
-# Cost Center Pivoty V5
+# Cost Center Pivoty V6
 
-V5 fixes the Excel export format.
+V6 fixes the Excel export crash caused by merged title cells.
 
-## Excel export improvement
-The downloaded workbook now includes a visible title at the top of every worksheet.
+## Fix
+The export workbook still includes:
+- report title in row 1
+- subtitle in row 2
+- table headers in row 4
+- data from row 5 onward
+- separate sheets for Status, New Cost Centers, Missing Cost Centers, and Employee Transfers
 
-Example:
-- Row 1: `Cost Center Status Comparison - Jun-2026 vs Jul-2026`
-- Row 2: explanation/subtitle
-- Row 4: table column headers
-- Row 5 onward: data
-
-The workbook contains separate sheets for:
-- CC Status Comparison
-- New Cost Centers
-- Missing Cost Centers
-- Employee Transfers
-
-The workbook also includes freeze panes, filters, and adjusted column widths.
+The column-width routine now works safely with merged title cells.
 
 ## Deployment
-Replace the existing `app.py` in your GitHub `payroll-pivoty` repository with the V5 file and commit.
-Streamlit should redeploy the same application automatically.
+Replace the existing `app.py` in your GitHub `payroll-pivoty` repository with the V6 `app.py` and commit the change.
+Streamlit should redeploy automatically.
