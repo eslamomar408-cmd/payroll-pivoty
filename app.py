@@ -114,8 +114,8 @@ c5.metric("Cost Center Movers", f"{len(movers):,}")
 
 st.divider()
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(
-    ["Overview", "Pivot Builder", "Movement", "Ask Your Data", "Employee Drill-down"]
+tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs(
+    ["Overview", "Pivot Builder", "Movement", "Cost Center Changes", "Ask Your Data", "Employee Drill-down"]
 )
 
 with tab1:
@@ -193,13 +193,282 @@ with tab3:
         st.dataframe(movement, use_container_width=True, hide_index=True)
 
 with tab4:
+    st.subheader("🧠 Cost Center Changes & Reason Analysis")
+
+    if previous is None:
+        st.info("A previous month is required for Cost Center comparison.")
+    else:
+        current_ccs = set(latest_df["Cost Center"].dropna().unique())
+        previous_ccs = set(previous_df["Cost Center"].dropna().unique())
+
+        new_ccs = current_ccs - previous_ccs
+        missing_ccs = previous_ccs - current_ccs
+        continuing_ccs = current_ccs & previous_ccs
+
+        n1, n2, n3 = st.columns(3)
+        n1.metric(
+            f"New Cost Centers in {pd.Timestamp(latest).strftime('%b-%Y')}",
+            len(new_ccs)
+        )
+        n2.metric(
+            f"Missing Cost Centers in {pd.Timestamp(latest).strftime('%b-%Y')}",
+            len(missing_ccs)
+        )
+        n3.metric("Continuing Cost Centers", len(continuing_ccs))
+
+        st.caption(
+            "Reason analysis is inferred from employee movement between the two monthly files. "
+            "It is not an official management reason unless such a reason exists in the source data."
+        )
+
+        # Employee lookup tables for both months
+        prev_emp = previous_df.drop_duplicates("Code").set_index("Code")
+        curr_emp = latest_df.drop_duplicates("Code").set_index("Code")
+        prev_codes_all = set(prev_emp.index)
+        curr_codes_all = set(curr_emp.index)
+
+        def describe_missing_cc(cc):
+            people = previous_df.loc[previous_df["Cost Center"] == cc, "Code"].dropna().astype(str).unique().tolist()
+            moved = []
+            left = []
+            stayed_same_code_missing = []
+
+            for code in people:
+                if code in curr_emp.index:
+                    dest = curr_emp.loc[code, "Cost Center"]
+                    if dest != cc:
+                        moved.append((code, dest))
+                    else:
+                        stayed_same_code_missing.append(code)
+                else:
+                    left.append(code)
+
+            moved_df = pd.DataFrame(moved, columns=["Code", "Destination"]) if moved else pd.DataFrame(columns=["Code", "Destination"])
+            dest_summary = (
+                moved_df.groupby("Destination")["Code"].count()
+                .sort_values(ascending=False)
+                if not moved_df.empty else pd.Series(dtype="int64")
+            )
+
+            total = len(people)
+            moved_count = len(moved)
+            left_count = len(left)
+
+            reasons = []
+            if moved_count:
+                top_dests = ", ".join([f"{dest} ({cnt})" for dest, cnt in dest_summary.head(3).items()])
+                reasons.append(f"{moved_count} employee(s) transferred to other Cost Centers: {top_dests}")
+            if left_count:
+                reasons.append(f"{left_count} employee(s) no longer appear in the current month")
+            if not reasons:
+                reasons.append("No clear employee movement reason could be inferred")
+
+            return total, moved_count, left_count, "; ".join(reasons)
+
+        def describe_new_cc(cc):
+            people = latest_df.loc[latest_df["Cost Center"] == cc, "Code"].dropna().astype(str).unique().tolist()
+            transferred = []
+            new_people = []
+
+            for code in people:
+                if code in prev_emp.index:
+                    source = prev_emp.loc[code, "Cost Center"]
+                    if source != cc:
+                        transferred.append((code, source))
+                else:
+                    new_people.append(code)
+
+            trans_df = pd.DataFrame(transferred, columns=["Code", "Source"]) if transferred else pd.DataFrame(columns=["Code", "Source"])
+            source_summary = (
+                trans_df.groupby("Source")["Code"].count()
+                .sort_values(ascending=False)
+                if not trans_df.empty else pd.Series(dtype="int64")
+            )
+
+            total = len(people)
+            transferred_count = len(transferred)
+            new_count = len(new_people)
+
+            reasons = []
+            if transferred_count:
+                top_sources = ", ".join([f"{src} ({cnt})" for src, cnt in source_summary.head(3).items()])
+                reasons.append(f"{transferred_count} employee(s) transferred from existing Cost Centers: {top_sources}")
+            if new_count:
+                reasons.append(f"{new_count} employee(s) newly appear in the current month")
+            if not reasons:
+                reasons.append("No clear employee movement reason could be inferred")
+
+            return total, transferred_count, new_count, "; ".join(reasons)
+
+        # Build analysis tables
+        new_rows = []
+        for cc in sorted(new_ccs):
+            desc = latest_df.loc[latest_df["Cost Center"] == cc, "Cost Center Des"]
+            cc_desc = desc.iloc[0] if len(desc) else "Unknown"
+            total, transferred_count, new_count, reason = describe_new_cc(cc)
+            new_rows.append({
+                "Cost Center": cc,
+                "Cost Center Description": cc_desc,
+                "July/Current HC": total,
+                "Transferred In": transferred_count,
+                "New Employees": new_count,
+                "Inferred Reason": reason
+            })
+        new_reason_df = pd.DataFrame(new_rows)
+
+        missing_rows = []
+        for cc in sorted(missing_ccs):
+            desc = previous_df.loc[previous_df["Cost Center"] == cc, "Cost Center Des"]
+            cc_desc = desc.iloc[0] if len(desc) else "Unknown"
+            total, moved_count, left_count, reason = describe_missing_cc(cc)
+            missing_rows.append({
+                "Cost Center": cc,
+                "Cost Center Description": cc_desc,
+                "June/Previous HC": total,
+                "Transferred Out": moved_count,
+                "No Longer Appearing": left_count,
+                "Inferred Reason": reason
+            })
+        missing_reason_df = pd.DataFrame(missing_rows)
+
+        left, right = st.columns(2)
+        with left:
+            st.markdown(
+                f"### 🆕 New in {pd.Timestamp(latest).strftime('%b-%Y')}"
+            )
+            if new_reason_df.empty:
+                st.success("No new Cost Centers found.")
+            else:
+                st.dataframe(new_reason_df, use_container_width=True, hide_index=True)
+
+        with right:
+            st.markdown(
+                f"### ❌ Missing in {pd.Timestamp(latest).strftime('%b-%Y')}"
+            )
+            if missing_reason_df.empty:
+                st.success("No missing Cost Centers found.")
+            else:
+                st.dataframe(missing_reason_df, use_container_width=True, hide_index=True)
+
+        st.markdown("### Full Cost Center Status Comparison")
+
+        prev_summary = (
+            previous_df.groupby(["Cost Center", "Cost Center Des"])["Code"]
+            .nunique().reset_index(name="Previous HC")
+        )
+        curr_summary = (
+            latest_df.groupby(["Cost Center", "Cost Center Des"])["Code"]
+            .nunique().reset_index(name="Current HC")
+        )
+
+        status = prev_summary.merge(
+            curr_summary,
+            on=["Cost Center", "Cost Center Des"],
+            how="outer"
+        ).fillna(0)
+
+        status["Previous HC"] = status["Previous HC"].astype(int)
+        status["Current HC"] = status["Current HC"].astype(int)
+        status["HC Change"] = status["Current HC"] - status["Previous HC"]
+
+        def classify(r):
+            if r["Previous HC"] == 0 and r["Current HC"] > 0:
+                return "NEW"
+            if r["Previous HC"] > 0 and r["Current HC"] == 0:
+                return "MISSING"
+            return "CONTINUING"
+
+        status["Status"] = status.apply(classify, axis=1)
+
+        # Add inferred reasons to NEW / MISSING rows
+        reason_map = {}
+        if not new_reason_df.empty:
+            reason_map.update(dict(zip(new_reason_df["Cost Center"], new_reason_df["Inferred Reason"])))
+        if not missing_reason_df.empty:
+            reason_map.update(dict(zip(missing_reason_df["Cost Center"], missing_reason_df["Inferred Reason"])))
+
+        status["Inferred Reason"] = status["Cost Center"].map(reason_map).fillna("")
+        status = status.sort_values(["Status", "HC Change"], ascending=[True, False])
+        st.dataframe(status, use_container_width=True, hide_index=True)
+
+        st.markdown("### Employee Transfer Details")
+        transfer_rows = []
+        for code in common:
+            old_cc = prev_cc.loc[code]
+            new_cc = latest_cc.loc[code]
+            if old_cc != new_cc:
+                transfer_rows.append({
+                    "Code": code,
+                    "Employee Name": curr_emp.loc[code, "Employee Name"] if code in curr_emp.index else "",
+                    "From Cost Center": old_cc,
+                    "To Cost Center": new_cc,
+                    "Position": curr_emp.loc[code, "Position"] if code in curr_emp.index else ""
+                })
+        transfer_detail = pd.DataFrame(transfer_rows)
+        if transfer_detail.empty:
+            st.info("No employee Cost Center transfers found between the selected months.")
+        else:
+            st.dataframe(transfer_detail, use_container_width=True, hide_index=True)
+
+with tab5:
     st.subheader("💬 Ask Your Data")
     q = st.text_input(
-        "Examples: highest headcount cost center, headcount by position, headcount by nationality, monthly trend, cost center movers"
+        "Examples: highest headcount cost center, new cost centers, missing cost centers, headcount by position, monthly trend, cost center movers"
     ).lower().strip()
 
     if q:
-        if ("highest" in q or "top" in q or "largest" in q) and "cost center" in q:
+        if ("reason" in q or "why" in q) and ("cost center" in q):
+            current_ccs = set(latest_df["Cost Center"].dropna().unique())
+            previous_ccs = set(previous_df["Cost Center"].dropna().unique()) if previous is not None else set()
+            new_ccs = current_ccs - previous_ccs
+            missing_ccs = previous_ccs - current_ccs
+
+            rows = []
+
+            prev_emp_q = previous_df.drop_duplicates("Code").set_index("Code") if previous is not None else pd.DataFrame()
+            curr_emp_q = latest_df.drop_duplicates("Code").set_index("Code")
+
+            for cc in sorted(new_ccs):
+                people = latest_df.loc[latest_df["Cost Center"] == cc, "Code"].dropna().astype(str).unique().tolist()
+                from_cc = []
+                newcomers = 0
+                for code in people:
+                    if previous is not None and code in prev_emp_q.index:
+                        src = prev_emp_q.loc[code, "Cost Center"]
+                        if src != cc:
+                            from_cc.append(src)
+                    else:
+                        newcomers += 1
+                src_counts = pd.Series(from_cc).value_counts()
+                reason = []
+                if len(from_cc):
+                    reason.append("Transferred from: " + ", ".join([f"{k} ({v})" for k, v in src_counts.head(3).items()]))
+                if newcomers:
+                    reason.append(f"Newly appearing employees: {newcomers}")
+                rows.append({"Status": "NEW", "Cost Center": cc, "Reason": "; ".join(reason) or "No clear inferred reason"})
+
+            for cc in sorted(missing_ccs):
+                people = previous_df.loc[previous_df["Cost Center"] == cc, "Code"].dropna().astype(str).unique().tolist()
+                to_cc = []
+                disappeared = 0
+                for code in people:
+                    if code in curr_emp_q.index:
+                        dst = curr_emp_q.loc[code, "Cost Center"]
+                        if dst != cc:
+                            to_cc.append(dst)
+                    else:
+                        disappeared += 1
+                dst_counts = pd.Series(to_cc).value_counts()
+                reason = []
+                if len(to_cc):
+                    reason.append("Transferred to: " + ", ".join([f"{k} ({v})" for k, v in dst_counts.head(3).items()]))
+                if disappeared:
+                    reason.append(f"No longer appearing: {disappeared}")
+                rows.append({"Status": "MISSING", "Cost Center": cc, "Reason": "; ".join(reason) or "No clear inferred reason"})
+
+            st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+        elif ("highest" in q or "top" in q or "largest" in q) and "cost center" in q:
             ans = (latest_df.groupby(["Cost Center", "Cost Center Des"])["Code"]
                    .nunique().reset_index(name="Headcount")
                    .sort_values("Headcount", ascending=False))
@@ -212,6 +481,28 @@ with tab4:
             st.dataframe(ans, use_container_width=True, hide_index=True)
         elif "trend" in q or "month" in q:
             st.dataframe(monthly.assign(Month=monthly["Month"].dt.strftime("%b-%Y")), use_container_width=True, hide_index=True)
+        elif ("new" in q and "cost center" in q):
+            current_ccs = set(latest_df["Cost Center"].dropna().unique())
+            previous_ccs = set(previous_df["Cost Center"].dropna().unique()) if previous is not None else set()
+            new_ccs = current_ccs - previous_ccs
+            ans = (
+                latest_df[latest_df["Cost Center"].isin(new_ccs)]
+                .groupby(["Cost Center", "Cost Center Des"])["Code"]
+                .nunique().reset_index(name="Headcount")
+                .sort_values("Headcount", ascending=False)
+            )
+            st.dataframe(ans, use_container_width=True, hide_index=True)
+        elif (("missing" in q or "not existing" in q or "not exist" in q) and "cost center" in q):
+            current_ccs = set(latest_df["Cost Center"].dropna().unique())
+            previous_ccs = set(previous_df["Cost Center"].dropna().unique()) if previous is not None else set()
+            missing_ccs = previous_ccs - current_ccs
+            ans = (
+                previous_df[previous_df["Cost Center"].isin(missing_ccs)]
+                .groupby(["Cost Center", "Cost Center Des"])["Code"]
+                .nunique().reset_index(name="Previous Headcount")
+                .sort_values("Previous Headcount", ascending=False)
+            )
+            st.dataframe(ans, use_container_width=True, hide_index=True)
         elif "mover" in q or "move" in q:
             st.dataframe(movers, use_container_width=True, hide_index=True)
         elif "join" in q:
@@ -219,9 +510,9 @@ with tab4:
         elif "leave" in q or "leaver" in q:
             st.dataframe(previous_df[previous_df["Code"].isin(leaver_codes)], use_container_width=True, hide_index=True)
         else:
-            st.info("Try: highest headcount cost center / headcount by position / headcount by nationality / monthly trend / cost center movers")
+            st.info("Try: highest headcount cost center / new cost centers / missing cost centers / headcount by position / monthly trend / cost center movers")
 
-with tab5:
+with tab6:
     search = st.text_input("Search employee code or name")
     emp = f.copy()
     if search:

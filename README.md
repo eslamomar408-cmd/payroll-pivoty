@@ -1,22 +1,23 @@
-# Cost Center Pivoty V2
+# Cost Center Pivoty V4
 
-Web app built for Jan–Jul 2026 Cost Center analysis.
+V4 adds inferred reason analysis for Cost Center creation/disappearance.
 
-## Deploy
-Upload these files to the root of your existing GitHub repository:
-- app.py
-- requirements.txt
-- Cost Center Year 2026.zip
+## Main logic
+For the latest selected month versus the previous selected month:
+- NEW Cost Centers
+- MISSING Cost Centers
+- CONTINUING Cost Centers
+- Previous HC / Current HC / HC Change
+- Employee transfers between Cost Centers
+- Inferred reason for NEW Cost Centers:
+  - employees transferred in from other Cost Centers
+  - employees newly appearing in current month
+- Inferred reason for MISSING Cost Centers:
+  - employees transferred out to other Cost Centers
+  - employees no longer appearing in current month
 
-Commit the changes. Streamlit will redeploy automatically if the existing app is linked to that repository.
+Important: inferred reasons are analytical explanations based on employee movement, not official management commentary.
 
-## Main analyses
-- Latest-month headcount
-- Month-on-month headcount change
-- Joiners / leavers based on monthly-file appearance
-- Cost center movers
-- Cost center headcount movement
-- Monthly headcount trend
-- Flexible headcount Pivot Builder
-- Employee drill-down
-- Rule-based Ask Your Data
+## Deployment
+Replace the existing `app.py` in your GitHub repository with this V4 file and commit.
+The existing Streamlit app should redeploy automatically.
