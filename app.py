@@ -7,10 +7,6 @@ from pathlib import Path
 import pandas as pd
 import plotly.express as px
 import streamlit as st
-from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-from openpyxl.chart import LineChart, BarChart, Reference
-from openpyxl.utils import get_column_letter
 
 st.set_page_config(page_title="Cost Center Pivoty", page_icon="📊", layout="wide")
 DATA_ZIP = Path(__file__).with_name("Cost Center Year 2026.zip")
@@ -50,266 +46,79 @@ def load_all():
     data["Separation Date"] = pd.to_datetime(data["Separation Date"], errors="coerce")
     return data
 
+
+def build_excel_export(status_df, new_df, missing_df, transfer_df, previous_month, current_month):
+    """Create a formatted Excel workbook with visible report titles."""
+    output = io.BytesIO()
+
+    previous_label = pd.Timestamp(previous_month).strftime("%b-%Y")
+    current_label = pd.Timestamp(current_month).strftime("%b-%Y")
+
+    with pd.ExcelWriter(output, engine="openpyxl") as writer:
+        sheets = [
+            (
+                "CC Status Comparison",
+                status_df,
+                f"Cost Center Status Comparison - {previous_label} vs {current_label}",
+                "NEW / MISSING / CONTINUING Cost Centers with headcount change and inferred reasons"
+            ),
+            (
+                "New Cost Centers",
+                new_df,
+                f"New Cost Centers in {current_label}",
+                f"Cost Centers existing in {current_label} but not in {previous_label}"
+            ),
+            (
+                "Missing Cost Centers",
+                missing_df,
+                f"Missing Cost Centers in {current_label}",
+                f"Cost Centers existing in {previous_label} but not in {current_label}"
+            ),
+            (
+                "Employee Transfers",
+                transfer_df,
+                f"Employee Cost Center Transfers - {previous_label} to {current_label}",
+                "Employees appearing in both months whose Cost Center changed"
+            ),
+        ]
+
+        for sheet_name, df_export, title, subtitle in sheets:
+            safe_df = df_export.copy() if df_export is not None else pd.DataFrame()
+            safe_df.to_excel(writer, sheet_name=sheet_name, index=False, startrow=3)
+
+            ws = writer.book[sheet_name]
+            max_col = max(1, len(safe_df.columns))
+
+            # Title and subtitle
+            ws.cell(row=1, column=1, value=title)
+            ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=max_col)
+            ws.cell(row=2, column=1, value=subtitle)
+            ws.merge_cells(start_row=2, start_column=1, end_row=2, end_column=max_col)
+
+            ws["A1"].font = __import__("openpyxl").styles.Font(bold=True, size=16)
+            ws["A2"].font = __import__("openpyxl").styles.Font(italic=True, size=10)
+            ws["A1"].alignment = __import__("openpyxl").styles.Alignment(horizontal="left")
+            ws["A2"].alignment = __import__("openpyxl").styles.Alignment(horizontal="left")
+
+            # Header formatting is on row 4 because data starts at startrow=3
+            for cell in ws[4]:
+                cell.font = __import__("openpyxl").styles.Font(bold=True)
+
+            ws.freeze_panes = "A5"
+            if safe_df.shape[0] > 0 and safe_df.shape[1] > 0:
+                ws.auto_filter.ref = ws.dimensions
+
+            # Practical column widths
+            for col_cells in ws.columns:
+                letter = col_cells[0].column_letter
+                values = [str(c.value) if c.value is not None else "" for c in col_cells]
+                width = min(max(max((len(v) for v in values), default=0) + 2, 12), 55)
+                ws.column_dimensions[letter].width = width
+
+    output.seek(0)
+    return output.getvalue()
+
 data = load_all()
-
-def build_payroll_analytics_excel(filtered_data, latest_month, previous_month):
-    """Create a formatted Payroll Analytics workbook in memory."""
-    from io import BytesIO
-
-    wb = Workbook()
-    ws = wb.active
-    ws.title = "Dashboard"
-
-    title_fill = PatternFill("solid", fgColor="C8102E")
-    dark_fill = PatternFill("solid", fgColor="2F3542")
-    light_fill = PatternFill("solid", fgColor="F2F4F7")
-    green_fill = PatternFill("solid", fgColor="E7F6EC")
-    red_fill = PatternFill("solid", fgColor="FDEBEC")
-    white_font = Font(color="FFFFFF", bold=True)
-    title_font = Font(color="FFFFFF", bold=True, size=20)
-    subtitle_font = Font(color="FFFFFF", italic=True, size=11)
-    header_font = Font(bold=True, color="FFFFFF")
-    thin = Side(style="thin", color="D9D9D9")
-
-    latest_export = filtered_data[filtered_data["Month"] == latest_month].copy()
-    previous_export = (
-        filtered_data[filtered_data["Month"] == previous_month].copy()
-        if previous_month is not None else filtered_data.iloc[0:0].copy()
-    )
-
-    latest_codes_export = set(latest_export["Code"])
-    previous_codes_export = set(previous_export["Code"])
-    joiners_export = latest_codes_export - previous_codes_export
-    leavers_export = previous_codes_export - latest_codes_export
-
-    latest_cc_export = latest_export.drop_duplicates("Code").set_index("Code")["Cost Center"]
-    prev_cc_export = previous_export.drop_duplicates("Code").set_index("Code")["Cost Center"]
-    common_export = latest_cc_export.index.intersection(prev_cc_export.index)
-    movers_export = [
-        code for code in common_export
-        if latest_cc_export.loc[code] != prev_cc_export.loc[code]
-    ]
-
-    current_ccs_export = set(latest_export["Cost Center"].unique())
-    previous_ccs_export = set(previous_export["Cost Center"].unique())
-    new_ccs_export = current_ccs_export - previous_ccs_export
-    missing_ccs_export = previous_ccs_export - current_ccs_export
-
-    # Dashboard title
-    ws.merge_cells("A1:H2")
-    ws["A1"] = "PAYROLL ANALYTICS"
-    ws["A1"].fill = title_fill
-    ws["A1"].font = title_font
-    ws["A1"].alignment = Alignment(horizontal="center", vertical="center")
-
-    ws.merge_cells("A3:H3")
-    ws["A3"] = "Cost Center & Headcount Dashboard"
-    ws["A3"].fill = title_fill
-    ws["A3"].font = subtitle_font
-    ws["A3"].alignment = Alignment(horizontal="center")
-
-    ws.merge_cells("A4:H4")
-    ws["A4"] = f"Period: Jan–{pd.Timestamp(latest_month).strftime('%b %Y')} | Comparison: " + (
-        f"{pd.Timestamp(previous_month).strftime('%b %Y')} → {pd.Timestamp(latest_month).strftime('%b %Y')}"
-        if previous_month is not None else "N/A"
-    )
-    ws["A4"].alignment = Alignment(horizontal="center")
-    ws["A4"].font = Font(italic=True, color="666666")
-
-    kpis = [
-        ("Headcount", latest_export["Code"].nunique()),
-        ("MoM HC Change", latest_export["Code"].nunique() - previous_export["Code"].nunique()),
-        ("Joiners", len(joiners_export)),
-        ("Leavers", len(leavers_export)),
-        ("CC Movers", len(movers_export)),
-        ("New Cost Centers", len(new_ccs_export)),
-        ("Missing Cost Centers", len(missing_ccs_export)),
-    ]
-    for i, (label, value) in enumerate(kpis, start=1):
-        col = i
-        cell = ws.cell(6, col, label)
-        cell.fill = dark_fill
-        cell.font = white_font
-        cell.alignment = Alignment(horizontal="center")
-        v = ws.cell(7, col, value)
-        v.font = Font(bold=True, size=16)
-        v.alignment = Alignment(horizontal="center")
-        v.fill = light_fill
-        v.border = Border(bottom=thin)
-
-    # Monthly headcount table
-    monthly_export = (
-        filtered_data.groupby("Month")["Code"].nunique()
-        .reset_index(name="Headcount").sort_values("Month")
-    )
-    ws["A10"] = "Monthly Headcount Trend"
-    ws["A10"].font = Font(bold=True, size=13)
-    ws["A11"], ws["B11"] = "Month", "Headcount"
-    for c in ws[11][:2]:
-        c.fill = title_fill
-        c.font = header_font
-    for r, row in enumerate(monthly_export.itertuples(index=False), start=12):
-        ws.cell(r, 1, pd.Timestamp(row.Month).strftime("%b-%Y"))
-        ws.cell(r, 2, int(row.Headcount))
-
-    if len(monthly_export):
-        chart = LineChart()
-        chart.title = "Monthly Headcount"
-        chart.y_axis.title = "Headcount"
-        chart.x_axis.title = "Month"
-        data_ref = Reference(ws, min_col=2, min_row=11, max_row=11 + len(monthly_export))
-        cats_ref = Reference(ws, min_col=1, min_row=12, max_row=11 + len(monthly_export))
-        chart.add_data(data_ref, titles_from_data=True)
-        chart.set_categories(cats_ref)
-        chart.height = 7
-        chart.width = 13
-        ws.add_chart(chart, "D10")
-
-    # Top cost centers
-    cc_export = (
-        latest_export.groupby(["Cost Center", "Cost Center Des"])["Code"]
-        .nunique().reset_index(name="Headcount")
-        .sort_values("Headcount", ascending=False)
-    )
-    ws["A22"] = "Top Cost Centers"
-    ws["A22"].font = Font(bold=True, size=13)
-    for j, h in enumerate(["Cost Center", "Description", "Headcount"], start=1):
-        c = ws.cell(23, j, h)
-        c.fill = title_fill
-        c.font = header_font
-    for r, row in enumerate(cc_export.head(15).itertuples(index=False), start=24):
-        ws.cell(r, 1, row[0]); ws.cell(r, 2, row[1]); ws.cell(r, 3, int(row[2]))
-
-    # Generic helper
-    def write_df(sheet_name, df, title=None):
-        sh = wb.create_sheet(sheet_name)
-        if title:
-            sh.merge_cells(start_row=1, start_column=1, end_row=2, end_column=max(1, len(df.columns)))
-            sh.cell(1, 1, title)
-            sh.cell(1, 1).fill = title_fill
-            sh.cell(1, 1).font = title_font
-            sh.cell(1, 1).alignment = Alignment(horizontal="center", vertical="center")
-            header_row = 4
-        else:
-            header_row = 1
-        for j, col in enumerate(df.columns, start=1):
-            c = sh.cell(header_row, j, str(col))
-            c.fill = dark_fill
-            c.font = white_font
-            c.alignment = Alignment(horizontal="center")
-        for i, row in enumerate(df.itertuples(index=False), start=header_row + 1):
-            for j, value in enumerate(row, start=1):
-                if isinstance(value, pd.Timestamp):
-                    value = value.to_pydatetime()
-                sh.cell(i, j, value)
-        sh.freeze_panes = f"A{header_row+1}"
-        sh.auto_filter.ref = f"A{header_row}:{get_column_letter(max(1,len(df.columns)))}{max(header_row, header_row+len(df))}"
-        for col_idx in range(1, max(1, len(df.columns)) + 1):
-            max_len = len(str(df.columns[col_idx-1])) if len(df.columns) else 10
-            for cell in sh[get_column_letter(col_idx)][header_row: min(sh.max_row, header_row+200)]:
-                if cell.value is not None:
-                    max_len = max(max_len, len(str(cell.value)))
-            sh.column_dimensions[get_column_letter(col_idx)].width = min(max(max_len + 2, 12), 40)
-        return sh
-
-    # Cost center changes with inferred reasons
-    prev_emp_export = previous_export.drop_duplicates("Code").set_index("Code") if len(previous_export) else pd.DataFrame()
-    curr_emp_export = latest_export.drop_duplicates("Code").set_index("Code")
-
-    change_rows = []
-    for cc in sorted(new_ccs_export):
-        people = latest_export.loc[latest_export["Cost Center"] == cc, "Code"].astype(str).unique().tolist()
-        sources, newcomers = [], 0
-        for code in people:
-            if len(previous_export) and code in prev_emp_export.index:
-                src_cc = prev_emp_export.loc[code, "Cost Center"]
-                if src_cc != cc:
-                    sources.append(src_cc)
-            else:
-                newcomers += 1
-        source_counts = pd.Series(sources).value_counts()
-        reason_parts = []
-        if len(sources):
-            reason_parts.append("Transferred from " + ", ".join(f"{k} ({v})" for k, v in source_counts.head(5).items()))
-        if newcomers:
-            reason_parts.append(f"Newly appearing employees ({newcomers})")
-        desc = latest_export.loc[latest_export["Cost Center"] == cc, "Cost Center Des"].iloc[0]
-        change_rows.append([cc, desc, "NEW", 0, len(people), len(people), "; ".join(reason_parts) or "No clear inferred reason"])
-
-    for cc in sorted(missing_ccs_export):
-        people = previous_export.loc[previous_export["Cost Center"] == cc, "Code"].astype(str).unique().tolist()
-        destinations, disappeared = [], 0
-        for code in people:
-            if code in curr_emp_export.index:
-                dst = curr_emp_export.loc[code, "Cost Center"]
-                if dst != cc:
-                    destinations.append(dst)
-            else:
-                disappeared += 1
-        dest_counts = pd.Series(destinations).value_counts()
-        reason_parts = []
-        if len(destinations):
-            reason_parts.append("Transferred to " + ", ".join(f"{k} ({v})" for k, v in dest_counts.head(5).items()))
-        if disappeared:
-            reason_parts.append(f"No longer appearing ({disappeared})")
-        desc = previous_export.loc[previous_export["Cost Center"] == cc, "Cost Center Des"].iloc[0]
-        change_rows.append([cc, desc, "MISSING", len(people), 0, -len(people), "; ".join(reason_parts) or "No clear inferred reason"])
-
-    changes_df = pd.DataFrame(change_rows, columns=[
-        "Cost Center", "Cost Center Description", "Status",
-        "Previous HC", "Current HC", "HC Change", "Inferred Reason"
-    ])
-    write_df("Cost Center Changes", changes_df, "PAYROLL ANALYTICS – Cost Center Changes")
-
-    # Employee transfers
-    transfer_rows = []
-    for code in common_export:
-        old_cc = prev_cc_export.loc[code]
-        new_cc = latest_cc_export.loc[code]
-        if old_cc != new_cc:
-            transfer_rows.append([
-                code,
-                curr_emp_export.loc[code, "Employee Name"] if code in curr_emp_export.index else "",
-                old_cc, new_cc,
-                curr_emp_export.loc[code, "Position"] if code in curr_emp_export.index else ""
-            ])
-    transfers_df = pd.DataFrame(transfer_rows, columns=[
-        "Employee Code", "Employee Name", "From Cost Center", "To Cost Center", "Position"
-    ])
-    write_df("Movement", transfers_df, "PAYROLL ANALYTICS – Employee Cost Center Movement")
-
-    # Pivot-like summary
-    pivot_export = (
-        filtered_data.groupby(["Month", "Cost Center", "Cost Center Des"])["Code"]
-        .nunique().reset_index(name="Headcount")
-    )
-    pivot_export["Month"] = pivot_export["Month"].dt.strftime("%b-%Y")
-    write_df("Pivot Analysis", pivot_export, "PAYROLL ANALYTICS – Cost Center Headcount Analysis")
-
-    # Employee detail
-    details = filtered_data[[
-        "Month", "Code", "Employee Name", "Joining Date", "Separation Date",
-        "Nation", "Personnel Area", "Personnel Subarea", "Position",
-        "Cost Center", "Cost Center Des"
-    ]].copy()
-    details["Month"] = details["Month"].dt.strftime("%b-%Y")
-    write_df("Employee Details", details, "PAYROLL ANALYTICS – Employee Details")
-
-    raw = filtered_data.copy()
-    raw["Month"] = raw["Month"].dt.strftime("%b-%Y")
-    write_df("Raw Data", raw, "PAYROLL ANALYTICS – Raw Cost Center Data")
-
-    # Dashboard widths / view
-    for col, width in {"A":18, "B":32, "C":16, "D":18, "E":18, "F":18, "G":20, "H":18}.items():
-        ws.column_dimensions[col].width = width
-    ws.freeze_panes = "A6"
-    ws.sheet_view.showGridLines = False
-
-    bio = BytesIO()
-    wb.save(bio)
-    bio.seek(0)
-    return bio.getvalue()
-
 months = sorted(data["Month"].dropna().unique())
 month_labels = {m: pd.Timestamp(m).strftime("%b-%Y") for m in months}
 
@@ -374,16 +183,6 @@ else:
 c3.metric("Joiners vs Previous Month", f"{len(joiner_codes):,}")
 c4.metric("Leavers vs Previous Month", f"{len(leaver_codes):,}")
 c5.metric("Cost Center Movers", f"{len(movers):,}")
-
-excel_bytes = build_payroll_analytics_excel(f, latest, previous)
-st.download_button(
-    "📥 Export Payroll Analytics to Excel",
-    data=excel_bytes,
-    file_name=f"Payroll_Analytics_Cost_Center_{pd.Timestamp(latest).strftime('%b_%Y')}.xlsx",
-    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    use_container_width=False
-)
-st.caption("Excel export includes Dashboard, Cost Center Changes, Movement, Pivot Analysis, Employee Details and Raw Data.")
 
 st.divider()
 
@@ -682,6 +481,32 @@ with tab4:
             st.info("No employee Cost Center transfers found between the selected months.")
         else:
             st.dataframe(transfer_detail, use_container_width=True, hide_index=True)
+
+        st.markdown("### Export")
+        export_bytes = build_excel_export(
+            status,
+            new_reason_df,
+            missing_reason_df,
+            transfer_detail,
+            previous,
+            latest
+        )
+        export_name = (
+            f"Cost_Center_Comparison_"
+            f"{pd.Timestamp(previous).strftime('%b_%Y')}_vs_"
+            f"{pd.Timestamp(latest).strftime('%b_%Y')}.xlsx"
+        )
+        st.download_button(
+            "⬇️ Download Excel Report",
+            data=export_bytes,
+            file_name=export_name,
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            use_container_width=False
+        )
+        st.caption(
+            "The exported workbook includes report titles at the top of every sheet, "
+            "followed by the table headers and data."
+        )
 
 with tab5:
     st.subheader("💬 Ask Your Data")
