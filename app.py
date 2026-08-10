@@ -1,275 +1,244 @@
 
-import streamlit as st
-import pandas as pd
-import plotly.express as px
+import io
+import re
+import zipfile
 from pathlib import Path
 
-st.set_page_config(
-    page_title="Mini Pivoty - Payroll Analytics",
-    page_icon="📊",
-    layout="wide"
-)
+import pandas as pd
+import plotly.express as px
+import streamlit as st
 
-DATA_FILE = Path(__file__).with_name("Payroll_Pivoty_Example.xlsx")
+st.set_page_config(page_title="Cost Center Pivoty", page_icon="📊", layout="wide")
+DATA_ZIP = Path(__file__).with_name("Cost Center Year 2026.zip")
+
+MONTH_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4,
+    "may": 5, "jun": 6, "jul": 7, "aug": 8,
+    "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+def month_from_filename(name):
+    low = name.lower()
+    for key, number in MONTH_MAP.items():
+        if key in low:
+            return pd.Timestamp(2026, number, 1)
+    return pd.NaT
 
 @st.cache_data
-def load_data():
-    payroll = pd.read_excel(DATA_FILE, sheet_name="Payroll_Data")
-    budget = pd.read_excel(DATA_FILE, sheet_name="Budget")
+def load_all():
+    frames = []
+    with zipfile.ZipFile(DATA_ZIP) as z:
+        for name in z.namelist():
+            if not name.lower().endswith(".xlsx"):
+                continue
+            raw = z.read(name)
+            df = pd.read_excel(io.BytesIO(raw), sheet_name=0)
+            df.columns = [str(c).strip() for c in df.columns]
+            df["Month"] = month_from_filename(name)
+            df["Source File"] = Path(name).name
+            frames.append(df)
+    data = pd.concat(frames, ignore_index=True)
+    data["Code"] = data["Code"].astype(str).str.strip()
+    for c in ["Cost Center", "Cost Center Des", "Personnel Area", "Personnel Subarea",
+              "Position", "Nation", "Employee Name"]:
+        data[c] = data[c].fillna("Unknown").astype(str).str.strip()
+    data["Joining Date"] = pd.to_datetime(data["Joining Date"], errors="coerce")
+    data["Separation Date"] = pd.to_datetime(data["Separation Date"], errors="coerce")
+    return data
 
-    payroll["Month"] = pd.to_datetime(payroll["Month"])
-    budget["Month"] = pd.to_datetime(budget["Month"])
+data = load_all()
+months = sorted(data["Month"].dropna().unique())
+month_labels = {m: pd.Timestamp(m).strftime("%b-%Y") for m in months}
 
-    return payroll, budget
+st.title("📊 Cost Center Pivoty")
+st.caption("Jan–Jul 2026 • Headcount, cost center movement, joiners/leavers and employee drill-down")
 
-payroll, budget = load_data()
+with st.sidebar:
+    st.header("Filters")
+    selected_months = st.multiselect(
+        "Month", months, default=months,
+        format_func=lambda x: pd.Timestamp(x).strftime("%b-%Y")
+    )
+    areas = sorted(data["Personnel Area"].unique())
+    selected_areas = st.multiselect("Personnel Area", areas, default=areas)
+    subareas = sorted(data["Personnel Subarea"].unique())
+    selected_subareas = st.multiselect("Personnel Subarea", subareas, default=subareas)
+    ccs = sorted(data["Cost Center"].unique())
+    selected_ccs = st.multiselect("Cost Center", ccs, default=ccs)
+    positions = sorted(data["Position"].unique())
+    selected_positions = st.multiselect("Position", positions, default=positions)
+    nations = sorted(data["Nation"].unique())
+    selected_nations = st.multiselect("Nationality", nations, default=nations)
 
-st.title("📊 Mini Pivoty — Payroll Analytics")
-st.caption("A small web application inspired by the Pivoty concept: filters, KPIs, pivot analysis, charts, and Ask Your Data.")
-
-# ---------------------------
-# Sidebar filters
-# ---------------------------
-st.sidebar.header("Filters")
-
-companies = sorted(payroll["Company"].dropna().unique().tolist())
-entities = sorted(payroll["Entity"].dropna().unique().tolist())
-departments = sorted(payroll["Department"].dropna().unique().tolist())
-cost_centers = sorted(payroll["Cost Center"].dropna().unique().tolist())
-months = sorted(payroll["Month"].dropna().unique().tolist())
-
-selected_company = st.sidebar.multiselect("Company", companies, default=companies)
-selected_entity = st.sidebar.multiselect("Entity", entities, default=entities)
-selected_department = st.sidebar.multiselect("Department", departments, default=departments)
-selected_cost_center = st.sidebar.multiselect("Cost Center", cost_centers, default=cost_centers)
-selected_months = st.sidebar.multiselect(
-    "Month",
-    months,
-    default=months,
-    format_func=lambda x: pd.Timestamp(x).strftime("%b-%Y")
-)
-
-filtered = payroll[
-    payroll["Company"].isin(selected_company)
-    & payroll["Entity"].isin(selected_entity)
-    & payroll["Department"].isin(selected_department)
-    & payroll["Cost Center"].isin(selected_cost_center)
-    & payroll["Month"].isin(selected_months)
+f = data[
+    data["Month"].isin(selected_months)
+    & data["Personnel Area"].isin(selected_areas)
+    & data["Personnel Subarea"].isin(selected_subareas)
+    & data["Cost Center"].isin(selected_ccs)
+    & data["Position"].isin(selected_positions)
+    & data["Nation"].isin(selected_nations)
 ].copy()
 
-budget_filtered = budget[
-    budget["Department"].isin(selected_department)
-    & budget["Month"].isin(selected_months)
-].copy()
+latest = max(selected_months) if selected_months else data["Month"].max()
+latest_df = f[f["Month"] == latest].copy()
+prev_candidates = [m for m in months if m < latest]
+previous = max(prev_candidates) if prev_candidates else None
+previous_df = f[f["Month"] == previous].copy() if previous is not None else f.iloc[0:0]
 
-# ---------------------------
-# KPIs
-# ---------------------------
-actual = filtered["Gross Payroll (AED)"].sum()
-budget_value = budget_filtered["Budget Payroll (AED)"].sum()
-variance = actual - budget_value
-variance_pct = (variance / budget_value) if budget_value else 0
-headcount = filtered["Emp No"].nunique()
-overtime = filtered["Overtime (AED)"].sum()
+latest_codes = set(latest_df["Code"])
+previous_codes = set(previous_df["Code"])
+joiner_codes = latest_codes - previous_codes
+leaver_codes = previous_codes - latest_codes
+
+# Movement = same employee in both selected comparison months, but cost center changed.
+latest_cc = latest_df.drop_duplicates("Code").set_index("Code")["Cost Center"]
+prev_cc = previous_df.drop_duplicates("Code").set_index("Code")["Cost Center"]
+common = latest_cc.index.intersection(prev_cc.index)
+movers = pd.DataFrame({
+    "Code": common,
+    "Previous Cost Center": prev_cc.loc[common].values,
+    "Current Cost Center": latest_cc.loc[common].values
+})
+movers = movers[movers["Previous Cost Center"] != movers["Current Cost Center"]]
 
 c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Actual Payroll", f"AED {actual:,.0f}")
-c2.metric("Budget", f"AED {budget_value:,.0f}")
-c3.metric("Variance", f"AED {variance:,.0f}", f"{variance_pct:.1%}")
-c4.metric("Headcount", f"{headcount:,}")
-c5.metric("Overtime", f"AED {overtime:,.0f}")
+c1.metric(f"Headcount • {pd.Timestamp(latest).strftime('%b-%Y')}", f"{latest_df['Code'].nunique():,}")
+if previous is not None:
+    hc_change = latest_df["Code"].nunique() - previous_df["Code"].nunique()
+    c2.metric("MoM Headcount Change", f"{hc_change:+,}")
+else:
+    c2.metric("MoM Headcount Change", "—")
+c3.metric("Joiners vs Previous Month", f"{len(joiner_codes):,}")
+c4.metric("Leavers vs Previous Month", f"{len(leaver_codes):,}")
+c5.metric("Cost Center Movers", f"{len(movers):,}")
 
 st.divider()
 
-# ---------------------------
-# Ask your data
-# ---------------------------
-st.subheader("💬 Ask Your Data")
-question = st.text_input(
-    "Try: 'top departments by payroll', 'overtime by department', 'payroll by cost center', or 'monthly payroll trend'"
+tab1, tab2, tab3, tab4, tab5 = st.tabs(
+    ["Overview", "Pivot Builder", "Movement", "Ask Your Data", "Employee Drill-down"]
 )
 
-def answer_question(q: str, data: pd.DataFrame):
-    q = q.lower().strip()
+with tab1:
+    monthly = f.groupby("Month")["Code"].nunique().reset_index(name="Headcount").sort_values("Month")
+    fig = px.line(monthly, x="Month", y="Headcount", markers=True, title="Monthly Headcount Trend")
+    st.plotly_chart(fig, use_container_width=True)
 
-    if not q:
-        return None, None
+    cc_hc = (latest_df.groupby(["Cost Center", "Cost Center Des"])["Code"]
+             .nunique().reset_index(name="Headcount")
+             .sort_values("Headcount", ascending=False))
+    left, right = st.columns([1.35, 1])
+    with left:
+        st.subheader("Headcount by Cost Center")
+        st.dataframe(cc_hc, use_container_width=True, hide_index=True)
+    with right:
+        top = cc_hc.head(15)
+        fig2 = px.bar(top, x="Headcount", y="Cost Center", orientation="h",
+                      title="Top 15 Cost Centers by Headcount")
+        fig2.update_layout(yaxis={"categoryorder": "total ascending"})
+        st.plotly_chart(fig2, use_container_width=True)
 
-    if "overtime" in q and "department" in q:
-        result = (
-            data.groupby("Department", as_index=False)["Overtime (AED)"]
-            .sum()
-            .sort_values("Overtime (AED)", ascending=False)
+with tab2:
+    st.subheader("🧩 Pivot Builder")
+    dims = ["Month", "Cost Center", "Cost Center Des", "Personnel Area",
+            "Personnel Subarea", "Position", "Nation"]
+    p1, p2 = st.columns(2)
+    row = p1.selectbox("Rows", dims, index=1)
+    col = p2.selectbox("Columns", ["None"] + dims, index=1)
+    temp = f.copy()
+    temp["Month"] = temp["Month"].dt.strftime("%b-%Y")
+    if col == "None":
+        pivot = temp.groupby(row)["Code"].nunique().reset_index(name="Headcount")
+        pivot = pivot.sort_values("Headcount", ascending=False)
+    else:
+        pivot = pd.pivot_table(
+            temp, index=row, columns=col, values="Code",
+            aggfunc=pd.Series.nunique, fill_value=0,
+            margins=True, margins_name="Grand Total"
         )
-        return "Overtime by Department", result
+    st.dataframe(pivot, use_container_width=True)
 
-    if ("top" in q or "highest" in q) and "department" in q:
-        result = (
-            data.groupby("Department", as_index=False)["Gross Payroll (AED)"]
-            .sum()
-            .sort_values("Gross Payroll (AED)", ascending=False)
+with tab3:
+    if previous is None:
+        st.info("A previous month is required for movement analysis.")
+    else:
+        st.subheader(
+            f"Movement: {pd.Timestamp(previous).strftime('%b-%Y')} → {pd.Timestamp(latest).strftime('%b-%Y')}"
         )
-        return "Departments by Payroll Cost", result
+        a, b, c = st.columns(3)
+        with a:
+            st.markdown("**Joiners / Newly Appearing Employees**")
+            joiners = latest_df[latest_df["Code"].isin(joiner_codes)][
+                ["Code", "Employee Name", "Joining Date", "Cost Center", "Cost Center Des", "Position"]
+            ].drop_duplicates("Code")
+            st.dataframe(joiners, use_container_width=True, hide_index=True)
+        with b:
+            st.markdown("**Leavers / No Longer Appearing**")
+            leavers = previous_df[previous_df["Code"].isin(leaver_codes)][
+                ["Code", "Employee Name", "Separation Date", "Cost Center", "Cost Center Des", "Position"]
+            ].drop_duplicates("Code")
+            st.dataframe(leavers, use_container_width=True, hide_index=True)
+        with c:
+            st.markdown("**Cost Center Movers**")
+            names = latest_df.drop_duplicates("Code").set_index("Code")["Employee Name"]
+            movers_view = movers.copy()
+            movers_view.insert(1, "Employee Name", movers_view["Code"].map(names))
+            st.dataframe(movers_view, use_container_width=True, hide_index=True)
 
-    if "cost center" in q:
-        result = (
-            data.groupby("Cost Center", as_index=False)["Gross Payroll (AED)"]
-            .sum()
-            .sort_values("Gross Payroll (AED)", ascending=False)
-        )
-        return "Payroll by Cost Center", result
+        old = previous_df.groupby("Cost Center")["Code"].nunique()
+        new = latest_df.groupby("Cost Center")["Code"].nunique()
+        movement = pd.concat([old.rename("Previous HC"), new.rename("Current HC")], axis=1).fillna(0)
+        movement["Change"] = movement["Current HC"] - movement["Previous HC"]
+        movement = movement.reset_index().sort_values("Change", ascending=False)
+        st.markdown("**Cost Center Headcount Change**")
+        st.dataframe(movement, use_container_width=True, hide_index=True)
 
-    if "month" in q or "trend" in q:
-        result = (
-            data.groupby("Month", as_index=False)["Gross Payroll (AED)"]
-            .sum()
-            .sort_values("Month")
-        )
-        result["Month"] = result["Month"].dt.strftime("%b-%Y")
-        return "Monthly Payroll Trend", result
+with tab4:
+    st.subheader("💬 Ask Your Data")
+    q = st.text_input(
+        "Examples: highest headcount cost center, headcount by position, headcount by nationality, monthly trend, cost center movers"
+    ).lower().strip()
 
-    if "employee" in q or "staff" in q or "headcount" in q:
-        result = (
-            data.groupby("Department")["Emp No"]
-            .nunique()
-            .reset_index(name="Headcount")
-            .sort_values("Headcount", ascending=False)
-        )
-        return "Headcount by Department", result
+    if q:
+        if ("highest" in q or "top" in q or "largest" in q) and "cost center" in q:
+            ans = (latest_df.groupby(["Cost Center", "Cost Center Des"])["Code"]
+                   .nunique().reset_index(name="Headcount")
+                   .sort_values("Headcount", ascending=False))
+            st.dataframe(ans, use_container_width=True, hide_index=True)
+        elif "position" in q:
+            ans = latest_df.groupby("Position")["Code"].nunique().reset_index(name="Headcount").sort_values("Headcount", ascending=False)
+            st.dataframe(ans, use_container_width=True, hide_index=True)
+        elif "nation" in q or "nationality" in q:
+            ans = latest_df.groupby("Nation")["Code"].nunique().reset_index(name="Headcount").sort_values("Headcount", ascending=False)
+            st.dataframe(ans, use_container_width=True, hide_index=True)
+        elif "trend" in q or "month" in q:
+            st.dataframe(monthly.assign(Month=monthly["Month"].dt.strftime("%b-%Y")), use_container_width=True, hide_index=True)
+        elif "mover" in q or "move" in q:
+            st.dataframe(movers, use_container_width=True, hide_index=True)
+        elif "join" in q:
+            st.dataframe(latest_df[latest_df["Code"].isin(joiner_codes)], use_container_width=True, hide_index=True)
+        elif "leave" in q or "leaver" in q:
+            st.dataframe(previous_df[previous_df["Code"].isin(leaver_codes)], use_container_width=True, hide_index=True)
+        else:
+            st.info("Try: highest headcount cost center / headcount by position / headcount by nationality / monthly trend / cost center movers")
 
-    return (
-        "I could not understand that question yet.",
-        pd.DataFrame(
-            {
-                "Try one of these examples": [
-                    "top departments by payroll",
-                    "overtime by department",
-                    "payroll by cost center",
-                    "monthly payroll trend",
-                    "headcount by department",
-                ]
-            }
-        ),
+with tab5:
+    search = st.text_input("Search employee code or name")
+    emp = f.copy()
+    if search:
+        s = search.lower()
+        emp = emp[
+            emp["Code"].str.lower().str.contains(s, na=False)
+            | emp["Employee Name"].str.lower().str.contains(s, na=False)
+        ]
+    cols = ["Month", "Code", "Employee Name", "Joining Date", "Separation Date",
+            "Personnel Area", "Personnel Subarea", "Position", "Cost Center", "Cost Center Des", "Nation"]
+    view = emp[cols].copy().sort_values(["Code", "Month"])
+    view["Month"] = view["Month"].dt.strftime("%b-%Y")
+    st.dataframe(view, use_container_width=True, hide_index=True)
+
+with st.expander("About this version"):
+    st.write(
+        "This app uses only your Jan–Jul 2026 Cost Center files. "
+        "Joiners/leavers are based on whether an employee appears in the current versus previous monthly file. "
+        "Cost Center Movers are employees present in both months whose Cost Center changed."
     )
-
-title, answer_df = answer_question(question, filtered)
-if title:
-    st.markdown(f"**{title}**")
-    st.dataframe(answer_df, use_container_width=True, hide_index=True)
-
-# ---------------------------
-# Pivot builder
-# ---------------------------
-st.subheader("🧩 Pivot Builder")
-
-dimension_fields = ["Department", "Cost Center", "GL Account", "Employee Name", "Company", "Entity", "Month"]
-measure_fields = {
-    "Gross Payroll": "Gross Payroll (AED)",
-    "Net Payroll": "Net Payroll (AED)",
-    "Basic Salary": "Basic Salary (AED)",
-    "Housing": "Housing (AED)",
-    "Transport": "Transport (AED)",
-    "Overtime": "Overtime (AED)",
-    "Bonus": "Bonus (AED)",
-    "Deductions": "Deductions (AED)",
-}
-
-p1, p2, p3 = st.columns(3)
-row_field = p1.selectbox("Rows", dimension_fields, index=0)
-column_field = p2.selectbox("Columns", ["None"] + dimension_fields, index=0)
-measure_label = p3.selectbox("Values", list(measure_fields.keys()), index=0)
-measure = measure_fields[measure_label]
-
-pivot_data = filtered.copy()
-if row_field == "Month":
-    pivot_data["Month"] = pivot_data["Month"].dt.strftime("%b-%Y")
-if column_field == "Month":
-    pivot_data["Month"] = pivot_data["Month"].dt.strftime("%b-%Y")
-
-if column_field == "None":
-    pivot = (
-        pivot_data.groupby(row_field, dropna=False)[measure]
-        .sum()
-        .reset_index()
-        .sort_values(measure, ascending=False)
-    )
-else:
-    pivot = pd.pivot_table(
-        pivot_data,
-        index=row_field,
-        columns=column_field,
-        values=measure,
-        aggfunc="sum",
-        fill_value=0,
-        margins=True,
-        margins_name="Grand Total",
-    )
-
-st.dataframe(pivot, use_container_width=True)
-
-# ---------------------------
-# Department Actual vs Budget
-# ---------------------------
-st.subheader("📈 Actual vs Budget")
-
-actual_dept = (
-    filtered.groupby("Department", as_index=False)["Gross Payroll (AED)"]
-    .sum()
-    .rename(columns={"Gross Payroll (AED)": "Actual"})
-)
-
-budget_dept = (
-    budget_filtered.groupby("Department", as_index=False)["Budget Payroll (AED)"]
-    .sum()
-    .rename(columns={"Budget Payroll (AED)": "Budget"})
-)
-
-comparison = actual_dept.merge(budget_dept, on="Department", how="outer").fillna(0)
-comparison["Variance"] = comparison["Actual"] - comparison["Budget"]
-comparison["Variance %"] = comparison.apply(
-    lambda r: r["Variance"] / r["Budget"] if r["Budget"] else 0, axis=1
-)
-
-melted = comparison.melt(
-    id_vars="Department",
-    value_vars=["Actual", "Budget"],
-    var_name="Scenario",
-    value_name="AED"
-)
-fig = px.bar(
-    melted,
-    x="Department",
-    y="AED",
-    color="Scenario",
-    barmode="group",
-    title="Payroll Actual vs Budget by Department"
-)
-st.plotly_chart(fig, use_container_width=True)
-
-display_comp = comparison.copy()
-display_comp["Actual"] = display_comp["Actual"].map(lambda x: f"{x:,.0f}")
-display_comp["Budget"] = display_comp["Budget"].map(lambda x: f"{x:,.0f}")
-display_comp["Variance"] = display_comp["Variance"].map(lambda x: f"{x:,.0f}")
-display_comp["Variance %"] = display_comp["Variance %"].map(lambda x: f"{x:.1%}")
-st.dataframe(display_comp, use_container_width=True, hide_index=True)
-
-# ---------------------------
-# Monthly trend
-# ---------------------------
-st.subheader("📅 Monthly Payroll Trend")
-trend = (
-    filtered.groupby("Month", as_index=False)["Gross Payroll (AED)"]
-    .sum()
-    .sort_values("Month")
-)
-fig2 = px.line(
-    trend,
-    x="Month",
-    y="Gross Payroll (AED)",
-    markers=True,
-    title="Monthly Gross Payroll"
-)
-st.plotly_chart(fig2, use_container_width=True)
-
-with st.expander("Raw Payroll Data"):
-    st.dataframe(filtered, use_container_width=True, hide_index=True)
